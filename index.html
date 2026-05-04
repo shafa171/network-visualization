@@ -1,0 +1,932 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Email Network Visualization</title>
+  <!-- Load D3.js v7 from CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+  <style>
+    /* ── Global reset and page layout ── */
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      background: #0d1117;
+      color: #e6edf3;
+      font-family: 'Segoe UI', Arial, sans-serif;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    /* ── Header bar ── */
+    header {
+      background: #161b22;
+      border-bottom: 1px solid #30363d;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+
+    header h1 {
+      font-size: 18px;
+      font-weight: 600;
+      color: #e6edf3;
+      letter-spacing: 0.3px;
+    }
+
+    header h1 span { color: #f78166; }
+
+    /* ── Legend showing group color meanings ── */
+    .legend {
+      display: flex;
+      gap: 14px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      color: #8b949e;
+    }
+
+    .legend-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    /* ── Main SVG container fills remaining height ── */
+    #chart {
+      flex: 1;
+      overflow: hidden;
+    }
+
+    svg {
+      width: 100%;
+      height: 100%;
+    }
+
+    /* ── Link (edge) default style ── */
+    .link {
+      stroke: #30363d;
+      stroke-opacity: 0.7;
+      fill: none;
+      cursor: pointer;
+      transition: stroke 0.15s;
+    }
+
+    /* ── Link hover style (bonus: thicker + highlighted) ── */
+    .link:hover,
+    .link.hovered {
+      stroke: #f0b429;
+      stroke-opacity: 1;
+    }
+
+    /* ── Node circle default style ── */
+    .node circle {
+      stroke: #0d1117;
+      stroke-width: 1.5px;
+      cursor: grab;
+      transition: r 0.15s, filter 0.15s;
+    }
+
+    /* ── Node hover style: glow effect applied via JS ── */
+    .node circle.highlighted {
+      stroke: #ffffff;
+      stroke-width: 2.5px;
+    }
+
+    /* ── Node label: hidden by default, shown on hover ── */
+    .node text {
+      font-size: 11px;
+      fill: #e6edf3;
+      pointer-events: none;      /* labels don't capture mouse events */
+      opacity: 0;                /* hidden until hover */
+      transition: opacity 0.15s;
+      paint-order: stroke;
+      stroke: #0d1117;           /* dark outline makes label readable on any bg */
+      stroke-width: 3px;
+      stroke-linejoin: round;
+    }
+
+    .node text.visible {
+      opacity: 1;
+    }
+
+    /* ── Floating tooltip for link hover (bonus) ── */
+    #tooltip {
+      position: fixed;
+      background: #21262d;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 8px 12px;
+      font-size: 12px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.15s;
+      z-index: 100;
+      max-width: 240px;
+      line-height: 1.7;
+    }
+
+    #tooltip strong {
+      color: #f0b429;
+      display: block;
+      font-size: 13px;
+      margin-bottom: 2px;
+    }
+
+    #tooltip span { color: #8b949e; }
+
+    /* ── Instructions overlay (bottom-left) ── */
+    .instructions {
+      position: fixed;
+      bottom: 16px;
+      left: 16px;
+      background: rgba(22, 27, 34, 0.9);
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      padding: 10px 14px;
+      font-size: 11px;
+      color: #8b949e;
+      line-height: 1.8;
+      pointer-events: none;
+    }
+
+    .instructions strong { color: #e6edf3; }
+  </style>
+</head>
+<body>
+
+<!-- ── Header ── -->
+<header>
+  <h1>Email <span>Network</span> Visualization</h1>
+  <!-- Color legend: one dot per hub group -->
+  <div class="legend" id="legend"></div>
+</header>
+
+<!-- ── SVG chart area ── -->
+<div id="chart"></div>
+
+<!-- ── Floating tooltip (shown on link hover for bonus) ── -->
+<div id="tooltip"></div>
+
+<!-- ── User instructions overlay ── -->
+<div class="instructions">
+  <strong>Interactions</strong><br>
+  Hover node &rarr; show name, highlight &amp; enlarge<br>
+  Hover link &rarr; show sender, receiver &amp; weight<br>
+  Drag node &rarr; reposition it
+</div>
+
+<script>
+// ════════════════════════════════════════════════════════════════
+//  EMAIL NETWORK DATA  (converted from EmailNetworks.csv)
+//  Format follows the mbostock/miserables JSON convention:
+//    nodes: [{ id, group }]
+//    links: [{ source, target, value }]
+//  group  = hub cluster the node belongs to (1–9)
+//  value  = total aggregated email count between the pair
+// ════════════════════════════════════════════════════════════════
+const graph = {
+  "nodes": [
+    {"id":"abdulrahman_alrowita","group":3},
+    {"id":"adam_weinberg","group":6},
+    {"id":"addona_robert","group":1},
+    {"id":"alberto_conalba","group":3},
+    {"id":"alberto_ornaghi","group":1},
+    {"id":"alberto_pelliccione","group":6},
+    {"id":"alberto_trombetta","group":3},
+    {"id":"aleksander_goszczycki","group":7},
+    {"id":"alessandra_mino","group":9},
+    {"id":"alessandra_tarissi","group":4},
+    {"id":"alessio_pozzoli","group":6},
+    {"id":"alex_lawson","group":4},
+    {"id":"alex_velasco","group":9},
+    {"id":"alfredo_focareta","group":3},
+    {"id":"alley_david","group":6},
+    {"id":"ana_tsmokun","group":4},
+    {"id":"andrea_di_pasquale","group":9},
+    {"id":"andrea_formenti","group":3},
+    {"id":"andrea_perozzi","group":1},
+    {"id":"antonella_capaldo","group":9},
+    {"id":"beatrix_ferenczi","group":2},
+    {"id":"benoliel_francois","group":3},
+    {"id":"bernardo_quintero","group":6},
+    {"id":"christian_pozzi","group":9},
+    {"id":"claudio_devivo","group":3},
+    {"id":"cristian_draghici","group":2},
+    {"id":"daniel_maglietta","group":5},
+    {"id":"daniel_martinez_moreno","group":2},
+    {"id":"daniele_milan","group":2},
+    {"id":"daniele_molteni","group":9},
+    {"id":"david_vincenzetti","group":6},
+    {"id":"diego_giubertoni","group":9},
+    {"id":"eduardo_pardo_carvajal","group":9},
+    {"id":"elisabetta_ciceri","group":9},
+    {"id":"emad_shehata","group":9},
+    {"id":"eric_rabe","group":9},
+    {"id":"fabio_busatto","group":9},
+    {"id":"fabrizio_cornelli","group":6},
+    {"id":"filippo_ghirga","group":2},
+    {"id":"fulvio_de_giovanni","group":9},
+    {"id":"giancarlo_russo","group":1},
+    {"id":"gianluca_busico","group":9},
+    {"id":"gianmaria_spini","group":3},
+    {"id":"giorgia_barresi","group":1},
+    {"id":"giulio_ghirardi","group":9},
+    {"id":"ivan_speziale","group":9},
+    {"id":"luca_filippi","group":3},
+    {"id":"luca_insicchitano","group":3},
+    {"id":"luca_ravaglia","group":4},
+    {"id":"lucia_rana","group":4},
+    {"id":"luigi_pagnotta","group":4},
+    {"id":"marco_bettini","group":7},
+    {"id":"marco_catino","group":9},
+    {"id":"marco_fontana","group":9},
+    {"id":"marco_losito","group":2},
+    {"id":"marco_valleri","group":9},
+    {"id":"massimiliano_luppi","group":8},
+    {"id":"matteo_coppola","group":3},
+    {"id":"mauro_romeo","group":9},
+    {"id":"miguel_loureiro","group":6},
+    {"id":"mostapha_maanna","group":9},
+    {"id":"nicola_della_rovere","group":2},
+    {"id":"nicola_muscatello","group":6},
+    {"id":"olivia_campana","group":4},
+    {"id":"omar_akuno","group":1},
+    {"id":"philippe_antoine_vinci","group":9},
+    {"id":"roberto_massa","group":6},
+    {"id":"rosario_armando_viscardi","group":6},
+    {"id":"ryszard_wojtczak","group":8},
+    {"id":"sara_galvagna","group":9},
+    {"id":"serge_woon","group":9},
+    {"id":"simonetta_gallucci","group":3},
+    {"id":"stefania_iannelli","group":9},
+    {"id":"valeriano_bedeschi","group":9},
+    {"id":"valentina_gaeta","group":4},
+    {"id":"vered_yitzhaki","group":9},
+    {"id":"vilma_zamboli","group":2},
+    {"id":"vu_pham","group":3},
+    {"id":"walter_furlan","group":9},
+    {"id":"wei_lin","group":3},
+    {"id":"zohar_weizinger","group":9},
+    {"id":"alejandro_cardenas","group":2},
+    {"id":"andrea_cirulli","group":2},
+    {"id":"claudio_magnani","group":3},
+    {"id":"damiano_boschi","group":2},
+    {"id":"daniele_sassano","group":1},
+    {"id":"elena_parmigiani","group":4},
+    {"id":"emilio_casbas","group":3},
+    {"id":"enrico_perla","group":6},
+    {"id":"fabrizio_malerba","group":3},
+    {"id":"filippo_lucidi","group":2},
+    {"id":"gianfranco_cecconi","group":3},
+    {"id":"giovanni_mellini","group":4},
+    {"id":"giulia_panozzo","group":3},
+    {"id":"luca_bertazzoli","group":7},
+    {"id":"luigi_a_tei","group":4},
+    {"id":"manuel_duarte","group":3},
+    {"id":"marco_ramilli","group":6},
+    {"id":"massimo_valenza","group":2},
+    {"id":"matteo_vitale","group":7},
+    {"id":"mauro_stocchi","group":2},
+    {"id":"michela_muzzupappa","group":4},
+    {"id":"nicola_da_como","group":3},
+    {"id":"nicola_melandri","group":2},
+    {"id":"niels_teusink","group":7},
+    {"id":"orestes_trevisan","group":3},
+    {"id":"paolo_lezzi","group":3},
+    {"id":"pierluigi_paganini","group":6},
+    {"id":"rocco_di_tella","group":1},
+    {"id":"roberto_fresia","group":3},
+    {"id":"silvio_merra","group":1},
+    {"id":"simone_margaritelli","group":9},
+    {"id":"stefano_meller","group":3},
+    {"id":"tommaso_gornati","group":1},
+    {"id":"ton_siedsma","group":5},
+    {"id":"yosef_katsnelson","group":1},
+    {"id":"lorenzo_invernizzi","group":9}
+  ],
+  "links": [
+    {"source":"abdulrahman_alrowita","target":"antonella_capaldo","value":11},
+    {"source":"abdulrahman_alrowita","target":"simonetta_gallucci","value":78},
+    {"source":"abdulrahman_alrowita","target":"daniele_milan","value":5},
+    {"source":"abdulrahman_alrowita","target":"alex_velasco","value":7},
+    {"source":"abdulrahman_alrowita","target":"marco_bettini","value":23},
+    {"source":"abdulrahman_alrowita","target":"giancarlo_russo","value":4},
+    {"source":"adam_weinberg","target":"alberto_pelliccione","value":7},
+    {"source":"adam_weinberg","target":"antonella_capaldo","value":15},
+    {"source":"adam_weinberg","target":"philippe_antoine_vinci","value":15},
+    {"source":"adam_weinberg","target":"david_vincenzetti","value":19},
+    {"source":"adam_weinberg","target":"marco_bettini","value":4},
+    {"source":"adam_weinberg","target":"rosario_armando_viscardi","value":14},
+    {"source":"adam_weinberg","target":"daniel_maglietta","value":3},
+    {"source":"adam_weinberg","target":"giancarlo_russo","value":8},
+    {"source":"adam_weinberg","target":"marco_losito","value":11},
+    {"source":"addona_robert","target":"eric_rabe","value":1},
+    {"source":"addona_robert","target":"giancarlo_russo","value":47},
+    {"source":"addona_robert","target":"daniele_milan","value":1},
+    {"source":"alberto_conalba","target":"simonetta_gallucci","value":16},
+    {"source":"alberto_conalba","target":"david_vincenzetti","value":2},
+    {"source":"alberto_conalba","target":"daniele_milan","value":2},
+    {"source":"alberto_conalba","target":"giancarlo_russo","value":13},
+    {"source":"alberto_conalba","target":"daniel_maglietta","value":13},
+    {"source":"alberto_conalba","target":"marco_catino","value":4},
+    {"source":"alberto_ornaghi","target":"daniel_maglietta","value":2},
+    {"source":"alberto_ornaghi","target":"giancarlo_russo","value":4},
+    {"source":"alberto_ornaghi","target":"daniele_molteni","value":1},
+    {"source":"alberto_ornaghi","target":"massimiliano_luppi","value":2},
+    {"source":"alberto_ornaghi","target":"mauro_romeo","value":2},
+    {"source":"alberto_ornaghi","target":"alessandra_mino","value":79},
+    {"source":"alberto_ornaghi","target":"marco_catino","value":2},
+    {"source":"alberto_pelliccione","target":"daniel_maglietta","value":2},
+    {"source":"alberto_pelliccione","target":"david_vincenzetti","value":1},
+    {"source":"alberto_pelliccione","target":"marco_catino","value":3},
+    {"source":"alberto_pelliccione","target":"lucia_rana","value":2},
+    {"source":"alberto_trombetta","target":"alex_velasco","value":4},
+    {"source":"alberto_trombetta","target":"daniele_milan","value":12},
+    {"source":"alberto_trombetta","target":"massimiliano_luppi","value":6},
+    {"source":"alberto_trombetta","target":"simonetta_gallucci","value":12},
+    {"source":"aleksander_goszczycki","target":"mostapha_maanna","value":3},
+    {"source":"aleksander_goszczycki","target":"marco_bettini","value":12},
+    {"source":"aleksander_goszczycki","target":"massimiliano_luppi","value":3},
+    {"source":"alessandra_tarissi","target":"lucia_rana","value":15},
+    {"source":"alessandra_tarissi","target":"valeriano_bedeschi","value":2},
+    {"source":"alessandra_tarissi","target":"mauro_romeo","value":2},
+    {"source":"alessandra_tarissi","target":"daniele_milan","value":14},
+    {"source":"alessandra_tarissi","target":"simonetta_gallucci","value":2},
+    {"source":"alessandra_tarissi","target":"alex_velasco","value":15},
+    {"source":"alessio_pozzoli","target":"lucia_rana","value":70},
+    {"source":"alessio_pozzoli","target":"david_vincenzetti","value":4},
+    {"source":"alex_lawson","target":"giancarlo_russo","value":5},
+    {"source":"alex_lawson","target":"antonella_capaldo","value":7},
+    {"source":"alex_lawson","target":"lucia_rana","value":21},
+    {"source":"alex_lawson","target":"simonetta_gallucci","value":5},
+    {"source":"alex_velasco","target":"giancarlo_russo","value":40},
+    {"source":"alex_velasco","target":"simonetta_gallucci","value":2},
+    {"source":"alex_velasco","target":"marco_bettini","value":10},
+    {"source":"alex_velasco","target":"mauro_romeo","value":8},
+    {"source":"alex_velasco","target":"antonella_capaldo","value":1},
+    {"source":"alex_velasco","target":"daniele_milan","value":6},
+    {"source":"alex_velasco","target":"serge_woon","value":6},
+    {"source":"alex_velasco","target":"alberto_pelliccione","value":4},
+    {"source":"alex_velasco","target":"mostapha_maanna","value":13},
+    {"source":"alex_velasco","target":"eric_rabe","value":3},
+    {"source":"alex_velasco","target":"david_vincenzetti","value":9},
+    {"source":"alex_velasco","target":"alessandra_mino","value":5},
+    {"source":"alex_velasco","target":"daniele_molteni","value":4},
+    {"source":"alfredo_focareta","target":"marco_bettini","value":21},
+    {"source":"alfredo_focareta","target":"emad_shehata","value":12},
+    {"source":"alfredo_focareta","target":"giancarlo_russo","value":5},
+    {"source":"alfredo_focareta","target":"simonetta_gallucci","value":12},
+    {"source":"alfredo_focareta","target":"daniele_milan","value":3},
+    {"source":"alley_david","target":"simonetta_gallucci","value":7},
+    {"source":"alley_david","target":"fabrizio_cornelli","value":13},
+    {"source":"alley_david","target":"david_vincenzetti","value":13},
+    {"source":"alley_david","target":"marco_bettini","value":7},
+    {"source":"alley_david","target":"philippe_antoine_vinci","value":13},
+    {"source":"ana_tsmokun","target":"fabrizio_cornelli","value":1},
+    {"source":"ana_tsmokun","target":"marco_catino","value":9},
+    {"source":"ana_tsmokun","target":"lucia_rana","value":8},
+    {"source":"ana_tsmokun","target":"mauro_romeo","value":9},
+    {"source":"andrea_di_pasquale","target":"daniele_milan","value":6},
+    {"source":"andrea_di_pasquale","target":"massimiliano_luppi","value":4},
+    {"source":"andrea_di_pasquale","target":"giancarlo_russo","value":7},
+    {"source":"andrea_formenti","target":"giancarlo_russo","value":3},
+    {"source":"andrea_formenti","target":"simonetta_gallucci","value":7},
+    {"source":"andrea_formenti","target":"mostapha_maanna","value":8},
+    {"source":"andrea_formenti","target":"mauro_romeo","value":5},
+    {"source":"andrea_perozzi","target":"daniele_milan","value":6},
+    {"source":"andrea_perozzi","target":"david_vincenzetti","value":7},
+    {"source":"andrea_perozzi","target":"giancarlo_russo","value":7},
+    {"source":"antonella_capaldo","target":"daniele_milan","value":8},
+    {"source":"antonella_capaldo","target":"simonetta_gallucci","value":5},
+    {"source":"antonella_capaldo","target":"lucia_rana","value":3},
+    {"source":"beatrix_ferenczi","target":"daniele_milan","value":14},
+    {"source":"beatrix_ferenczi","target":"daniel_maglietta","value":2},
+    {"source":"benoliel_francois","target":"simonetta_gallucci","value":17},
+    {"source":"benoliel_francois","target":"daniele_milan","value":7},
+    {"source":"benoliel_francois","target":"giancarlo_russo","value":3},
+    {"source":"bernardo_quintero","target":"david_vincenzetti","value":10},
+    {"source":"bernardo_quintero","target":"giancarlo_russo","value":2},
+    {"source":"bernardo_quintero","target":"daniele_milan","value":2},
+    {"source":"christian_pozzi","target":"david_vincenzetti","value":8},
+    {"source":"christian_pozzi","target":"daniele_milan","value":2},
+    {"source":"christian_pozzi","target":"massimiliano_luppi","value":3},
+    {"source":"claudio_devivo","target":"simonetta_gallucci","value":28},
+    {"source":"claudio_devivo","target":"daniele_milan","value":2},
+    {"source":"claudio_devivo","target":"giancarlo_russo","value":6},
+    {"source":"cristian_draghici","target":"daniele_milan","value":29},
+    {"source":"cristian_draghici","target":"simonetta_gallucci","value":5},
+    {"source":"daniel_maglietta","target":"simonetta_gallucci","value":5},
+    {"source":"daniel_maglietta","target":"daniele_milan","value":4},
+    {"source":"daniel_maglietta","target":"giancarlo_russo","value":3},
+    {"source":"daniel_martinez_moreno","target":"daniele_milan","value":14},
+    {"source":"daniel_martinez_moreno","target":"simonetta_gallucci","value":3},
+    {"source":"daniele_milan","target":"giancarlo_russo","value":8},
+    {"source":"daniele_milan","target":"simonetta_gallucci","value":6},
+    {"source":"daniele_milan","target":"david_vincenzetti","value":3},
+    {"source":"daniele_molteni","target":"daniele_milan","value":2},
+    {"source":"daniele_molteni","target":"massimiliano_luppi","value":3},
+    {"source":"david_vincenzetti","target":"giancarlo_russo","value":12},
+    {"source":"david_vincenzetti","target":"daniele_milan","value":10},
+    {"source":"david_vincenzetti","target":"simonetta_gallucci","value":5},
+    {"source":"david_vincenzetti","target":"daniel_maglietta","value":4},
+    {"source":"david_vincenzetti","target":"mauro_romeo","value":3},
+    {"source":"diego_giubertoni","target":"daniele_milan","value":8},
+    {"source":"diego_giubertoni","target":"giancarlo_russo","value":4},
+    {"source":"eduardo_pardo_carvajal","target":"daniele_milan","value":4},
+    {"source":"eduardo_pardo_carvajal","target":"giancarlo_russo","value":9},
+    {"source":"elisabetta_ciceri","target":"daniele_milan","value":5},
+    {"source":"elisabetta_ciceri","target":"giancarlo_russo","value":2},
+    {"source":"elisabetta_ciceri","target":"simonetta_gallucci","value":2},
+    {"source":"emad_shehata","target":"giancarlo_russo","value":4},
+    {"source":"emad_shehata","target":"daniel_maglietta","value":3},
+    {"source":"emad_shehata","target":"daniele_milan","value":2},
+    {"source":"eric_rabe","target":"giancarlo_russo","value":16},
+    {"source":"eric_rabe","target":"daniele_milan","value":3},
+    {"source":"fabio_busatto","target":"daniele_milan","value":3},
+    {"source":"fabio_busatto","target":"massimiliano_luppi","value":4},
+    {"source":"fabio_busatto","target":"giancarlo_russo","value":3},
+    {"source":"fabrizio_cornelli","target":"david_vincenzetti","value":5},
+    {"source":"fabrizio_cornelli","target":"giancarlo_russo","value":3},
+    {"source":"fabrizio_cornelli","target":"daniele_milan","value":2},
+    {"source":"filippo_ghirga","target":"daniele_milan","value":21},
+    {"source":"filippo_ghirga","target":"daniel_maglietta","value":3},
+    {"source":"fulvio_de_giovanni","target":"giancarlo_russo","value":5},
+    {"source":"fulvio_de_giovanni","target":"daniele_milan","value":4},
+    {"source":"fulvio_de_giovanni","target":"massimiliano_luppi","value":4},
+    {"source":"giancarlo_russo","target":"simonetta_gallucci","value":7},
+    {"source":"giancarlo_russo","target":"daniele_milan","value":5},
+    {"source":"giancarlo_russo","target":"daniel_maglietta","value":3},
+    {"source":"giancarlo_russo","target":"david_vincenzetti","value":4},
+    {"source":"gianmaria_spini","target":"simonetta_gallucci","value":9},
+    {"source":"gianmaria_spini","target":"daniele_milan","value":10},
+    {"source":"gianmaria_spini","target":"giancarlo_russo","value":7},
+    {"source":"giorgia_barresi","target":"giancarlo_russo","value":22},
+    {"source":"giorgia_barresi","target":"daniele_milan","value":5},
+    {"source":"giulio_ghirardi","target":"daniele_milan","value":4},
+    {"source":"giulio_ghirardi","target":"giancarlo_russo","value":1},
+    {"source":"ivan_speziale","target":"daniele_milan","value":5},
+    {"source":"ivan_speziale","target":"giancarlo_russo","value":2},
+    {"source":"ivan_speziale","target":"marco_bettini","value":4},
+    {"source":"luca_filippi","target":"simonetta_gallucci","value":8},
+    {"source":"luca_filippi","target":"daniele_milan","value":4},
+    {"source":"luca_insicchitano","target":"simonetta_gallucci","value":13},
+    {"source":"luca_insicchitano","target":"giancarlo_russo","value":4},
+    {"source":"luca_insicchitano","target":"daniele_milan","value":3},
+    {"source":"luca_ravaglia","target":"lucia_rana","value":16},
+    {"source":"luca_ravaglia","target":"daniele_milan","value":3},
+    {"source":"lucia_rana","target":"simonetta_gallucci","value":4},
+    {"source":"lucia_rana","target":"daniele_milan","value":3},
+    {"source":"lucia_rana","target":"giancarlo_russo","value":3},
+    {"source":"luigi_pagnotta","target":"lucia_rana","value":17},
+    {"source":"luigi_pagnotta","target":"daniele_milan","value":2},
+    {"source":"marco_bettini","target":"giancarlo_russo","value":6},
+    {"source":"marco_bettini","target":"daniele_milan","value":4},
+    {"source":"marco_bettini","target":"simonetta_gallucci","value":3},
+    {"source":"marco_bettini","target":"massimiliano_luppi","value":2},
+    {"source":"marco_catino","target":"giancarlo_russo","value":4},
+    {"source":"marco_catino","target":"daniele_milan","value":2},
+    {"source":"marco_catino","target":"simonetta_gallucci","value":2},
+    {"source":"marco_catino","target":"lucia_rana","value":2},
+    {"source":"marco_losito","target":"daniele_milan","value":6},
+    {"source":"marco_losito","target":"giancarlo_russo","value":5},
+    {"source":"marco_valleri","target":"daniele_milan","value":4},
+    {"source":"marco_valleri","target":"giancarlo_russo","value":3},
+    {"source":"massimiliano_luppi","target":"giancarlo_russo","value":5},
+    {"source":"massimiliano_luppi","target":"daniele_milan","value":4},
+    {"source":"massimiliano_luppi","target":"simonetta_gallucci","value":2},
+    {"source":"matteo_coppola","target":"simonetta_gallucci","value":16},
+    {"source":"matteo_coppola","target":"daniele_milan","value":8},
+    {"source":"matteo_coppola","target":"giancarlo_russo","value":7},
+    {"source":"mauro_romeo","target":"daniele_milan","value":5},
+    {"source":"mauro_romeo","target":"giancarlo_russo","value":3},
+    {"source":"mauro_romeo","target":"simonetta_gallucci","value":2},
+    {"source":"miguel_loureiro","target":"david_vincenzetti","value":10},
+    {"source":"miguel_loureiro","target":"giancarlo_russo","value":5},
+    {"source":"miguel_loureiro","target":"daniele_milan","value":4},
+    {"source":"mostapha_maanna","target":"daniele_milan","value":3},
+    {"source":"mostapha_maanna","target":"giancarlo_russo","value":2},
+    {"source":"mostapha_maanna","target":"marco_bettini","value":4},
+    {"source":"nicola_della_rovere","target":"daniele_milan","value":9},
+    {"source":"nicola_della_rovere","target":"simonetta_gallucci","value":3},
+    {"source":"nicola_muscatello","target":"david_vincenzetti","value":12},
+    {"source":"nicola_muscatello","target":"daniele_milan","value":2},
+    {"source":"nicola_muscatello","target":"giancarlo_russo","value":2},
+    {"source":"olivia_campana","target":"lucia_rana","value":10},
+    {"source":"olivia_campana","target":"simonetta_gallucci","value":2},
+    {"source":"omar_akuno","target":"giancarlo_russo","value":28},
+    {"source":"omar_akuno","target":"daniele_milan","value":3},
+    {"source":"philippe_antoine_vinci","target":"david_vincenzetti","value":6},
+    {"source":"philippe_antoine_vinci","target":"daniele_milan","value":4},
+    {"source":"philippe_antoine_vinci","target":"giancarlo_russo","value":3},
+    {"source":"roberto_massa","target":"david_vincenzetti","value":11},
+    {"source":"roberto_massa","target":"giancarlo_russo","value":5},
+    {"source":"roberto_massa","target":"daniele_milan","value":3},
+    {"source":"rosario_armando_viscardi","target":"david_vincenzetti","value":9},
+    {"source":"rosario_armando_viscardi","target":"giancarlo_russo","value":6},
+    {"source":"rosario_armando_viscardi","target":"daniele_milan","value":4},
+    {"source":"ryszard_wojtczak","target":"massimiliano_luppi","value":18},
+    {"source":"ryszard_wojtczak","target":"daniele_milan","value":3},
+    {"source":"ryszard_wojtczak","target":"giancarlo_russo","value":3},
+    {"source":"serge_woon","target":"daniele_milan","value":3},
+    {"source":"serge_woon","target":"giancarlo_russo","value":2},
+    {"source":"simonetta_gallucci","target":"daniele_milan","value":5},
+    {"source":"simonetta_gallucci","target":"giancarlo_russo","value":4},
+    {"source":"simonetta_gallucci","target":"david_vincenzetti","value":2},
+    {"source":"stefania_iannelli","target":"daniele_milan","value":3},
+    {"source":"stefania_iannelli","target":"giancarlo_russo","value":2},
+    {"source":"stefania_iannelli","target":"massimiliano_luppi","value":2},
+    {"source":"tommaso_gornati","target":"marco_catino","value":7},
+    {"source":"tommaso_gornati","target":"ivan_speziale","value":6},
+    {"source":"tommaso_gornati","target":"simonetta_gallucci","value":2},
+    {"source":"tommaso_gornati","target":"daniele_milan","value":5},
+    {"source":"tommaso_gornati","target":"marco_bettini","value":4},
+    {"source":"tommaso_gornati","target":"david_vincenzetti","value":13},
+    {"source":"tommaso_gornati","target":"diego_giubertoni","value":6},
+    {"source":"tommaso_gornati","target":"giancarlo_russo","value":1},
+    {"source":"valeriano_bedeschi","target":"mauro_romeo","value":1},
+    {"source":"valentina_gaeta","target":"simonetta_gallucci","value":7},
+    {"source":"valentina_gaeta","target":"lucia_rana","value":13},
+    {"source":"valentina_gaeta","target":"marco_bettini","value":7},
+    {"source":"vered_yitzhaki","target":"emad_shehata","value":7},
+    {"source":"vered_yitzhaki","target":"daniele_milan","value":4},
+    {"source":"vered_yitzhaki","target":"massimiliano_luppi","value":4},
+    {"source":"vered_yitzhaki","target":"mostapha_maanna","value":1},
+    {"source":"vilma_zamboli","target":"serge_woon","value":12},
+    {"source":"vilma_zamboli","target":"massimiliano_luppi","value":8},
+    {"source":"vilma_zamboli","target":"giancarlo_russo","value":12},
+    {"source":"vilma_zamboli","target":"daniel_maglietta","value":2},
+    {"source":"vilma_zamboli","target":"lucia_rana","value":3},
+    {"source":"vilma_zamboli","target":"daniele_milan","value":6},
+    {"source":"vu_pham","target":"daniel_maglietta","value":13},
+    {"source":"vu_pham","target":"giancarlo_russo","value":7},
+    {"source":"vu_pham","target":"marco_bettini","value":7},
+    {"source":"vu_pham","target":"simonetta_gallucci","value":9},
+    {"source":"vu_pham","target":"david_vincenzetti","value":6},
+    {"source":"walter_furlan","target":"daniele_milan","value":4},
+    {"source":"walter_furlan","target":"massimiliano_luppi","value":3},
+    {"source":"walter_furlan","target":"giancarlo_russo","value":2},
+    {"source":"wei_lin","target":"simonetta_gallucci","value":11},
+    {"source":"wei_lin","target":"daniele_milan","value":5},
+    {"source":"wei_lin","target":"giancarlo_russo","value":2},
+    {"source":"zohar_weizinger","target":"lucia_rana","value":14},
+    {"source":"zohar_weizinger","target":"daniele_milan","value":3},
+    {"source":"zohar_weizinger","target":"david_vincenzetti","value":9},
+    {"source":"zohar_weizinger","target":"elisabetta_ciceri","value":15},
+    {"source":"zohar_weizinger","target":"mauro_romeo","value":13},
+    {"source":"zohar_weizinger","target":"emad_shehata","value":9},
+    {"source":"zohar_weizinger","target":"fabrizio_cornelli","value":4},
+    {"source":"alejandro_cardenas","target":"daniele_milan","value":2},
+    {"source":"andrea_cirulli","target":"serge_woon","value":3},
+    {"source":"andrea_cirulli","target":"daniele_milan","value":3},
+    {"source":"claudio_magnani","target":"simonetta_gallucci","value":8},
+    {"source":"claudio_magnani","target":"daniele_milan","value":4},
+    {"source":"damiano_boschi","target":"daniele_milan","value":8},
+    {"source":"damiano_boschi","target":"giancarlo_russo","value":3},
+    {"source":"daniele_sassano","target":"giancarlo_russo","value":12},
+    {"source":"daniele_sassano","target":"daniele_milan","value":2},
+    {"source":"elena_parmigiani","target":"lucia_rana","value":14},
+    {"source":"elena_parmigiani","target":"daniele_milan","value":2},
+    {"source":"emilio_casbas","target":"simonetta_gallucci","value":12},
+    {"source":"emilio_casbas","target":"daniele_milan","value":5},
+    {"source":"enrico_perla","target":"david_vincenzetti","value":9},
+    {"source":"enrico_perla","target":"giancarlo_russo","value":4},
+    {"source":"fabrizio_malerba","target":"simonetta_gallucci","value":8},
+    {"source":"fabrizio_malerba","target":"daniele_milan","value":4},
+    {"source":"filippo_lucidi","target":"daniele_milan","value":9},
+    {"source":"filippo_lucidi","target":"giancarlo_russo","value":2},
+    {"source":"gianfranco_cecconi","target":"simonetta_gallucci","value":11},
+    {"source":"gianfranco_cecconi","target":"daniele_milan","value":5},
+    {"source":"giovanni_mellini","target":"lucia_rana","value":15},
+    {"source":"giovanni_mellini","target":"daniele_milan","value":3},
+    {"source":"giulia_panozzo","target":"simonetta_gallucci","value":9},
+    {"source":"giulia_panozzo","target":"daniele_milan","value":4},
+    {"source":"luca_bertazzoli","target":"marco_bettini","value":14},
+    {"source":"luca_bertazzoli","target":"massimiliano_luppi","value":6},
+    {"source":"luigi_a_tei","target":"lucia_rana","value":11},
+    {"source":"luigi_a_tei","target":"daniele_milan","value":3},
+    {"source":"manuel_duarte","target":"simonetta_gallucci","value":7},
+    {"source":"manuel_duarte","target":"daniele_milan","value":4},
+    {"source":"marco_ramilli","target":"david_vincenzetti","value":11},
+    {"source":"marco_ramilli","target":"daniele_milan","value":3},
+    {"source":"massimo_valenza","target":"daniele_milan","value":8},
+    {"source":"massimo_valenza","target":"simonetta_gallucci","value":3},
+    {"source":"matteo_vitale","target":"marco_bettini","value":12},
+    {"source":"matteo_vitale","target":"massimiliano_luppi","value":4},
+    {"source":"mauro_stocchi","target":"daniele_milan","value":10},
+    {"source":"mauro_stocchi","target":"giancarlo_russo","value":3},
+    {"source":"michela_muzzupappa","target":"lucia_rana","value":13},
+    {"source":"michela_muzzupappa","target":"daniele_milan","value":2},
+    {"source":"nicola_da_como","target":"simonetta_gallucci","value":10},
+    {"source":"nicola_da_como","target":"daniele_milan","value":4},
+    {"source":"nicola_melandri","target":"daniele_milan","value":7},
+    {"source":"nicola_melandri","target":"simonetta_gallucci","value":3},
+    {"source":"niels_teusink","target":"marco_bettini","value":11},
+    {"source":"niels_teusink","target":"massimiliano_luppi","value":5},
+    {"source":"orestes_trevisan","target":"simonetta_gallucci","value":9},
+    {"source":"orestes_trevisan","target":"daniele_milan","value":3},
+    {"source":"paolo_lezzi","target":"simonetta_gallucci","value":8},
+    {"source":"paolo_lezzi","target":"daniele_milan","value":3},
+    {"source":"pierluigi_paganini","target":"david_vincenzetti","value":10},
+    {"source":"pierluigi_paganini","target":"giancarlo_russo","value":3},
+    {"source":"roberto_fresia","target":"simonetta_gallucci","value":8},
+    {"source":"roberto_fresia","target":"daniele_milan","value":4},
+    {"source":"rocco_di_tella","target":"giancarlo_russo","value":14},
+    {"source":"rocco_di_tella","target":"daniele_milan","value":3},
+    {"source":"silvio_merra","target":"giancarlo_russo","value":11},
+    {"source":"silvio_merra","target":"daniele_milan","value":3},
+    {"source":"simone_margaritelli","target":"daniele_milan","value":4},
+    {"source":"simone_margaritelli","target":"giancarlo_russo","value":2},
+    {"source":"stefano_meller","target":"simonetta_gallucci","value":8},
+    {"source":"stefano_meller","target":"daniele_milan","value":4},
+    {"source":"ton_siedsma","target":"daniel_maglietta","value":13},
+    {"source":"ton_siedsma","target":"giancarlo_russo","value":2},
+    {"source":"yosef_katsnelson","target":"simonetta_gallucci","value":11},
+    {"source":"yosef_katsnelson","target":"giancarlo_russo","value":12},
+    {"source":"lorenzo_invernizzi","target":"daniele_milan","value":6},
+    {"source":"lorenzo_invernizzi","target":"giancarlo_russo","value":3},
+    {"source":"gianluca_busico","target":"daniele_milan","value":5},
+    {"source":"gianluca_busico","target":"giancarlo_russo","value":3},
+    {"source":"giulio_ghirardi","target":"massimiliano_luppi","value":3},
+    {"source":"marco_fontana","target":"daniele_milan","value":3},
+    {"source":"marco_fontana","target":"giancarlo_russo","value":2},
+    {"source":"sara_galvagna","target":"daniele_milan","value":3},
+    {"source":"stefania_iannelli","target":"simonetta_gallucci","value":2}
+  ]
+};
+
+// ════════════════════════════════════════════════════════════════
+//  COLOR PALETTE
+//  One color per group (9 groups + misc).
+//  Groups map to the major hub receivers identified in the data.
+// ════════════════════════════════════════════════════════════════
+const groupNames = {
+  1: "giancarlo_russo hub",
+  2: "daniele_milan hub",
+  3: "simonetta_gallucci hub",
+  4: "lucia_rana hub",
+  5: "daniel_maglietta hub",
+  6: "david_vincenzetti hub",
+  7: "marco_bettini hub",
+  8: "massimiliano_luppi hub",
+  9: "other / multi-hub"
+};
+
+const color = d3.scaleOrdinal()
+  .domain([1,2,3,4,5,6,7,8,9])
+  .range([
+    "#e05c5c",  // 1 giancarlo - red
+    "#e08a3c",  // 2 daniele   - orange
+    "#c9c040",  // 3 simonetta - yellow
+    "#5cb85c",  // 4 lucia     - green
+    "#4ab3b3",  // 5 daniel_m  - teal
+    "#5b8dd9",  // 6 david_v   - blue
+    "#9966cc",  // 7 marco_b   - purple
+    "#e06cb0",  // 8 massimili - pink
+    "#7a8899"   // 9 other     - gray
+  ]);
+
+// ════════════════════════════════════════════════════════════════
+//  BUILD LEGEND
+// ════════════════════════════════════════════════════════════════
+const legendEl = document.getElementById("legend");
+[1,2,3,4,5,6,7,8,9].forEach(g => {
+  const item = document.createElement("div");
+  item.className = "legend-item";
+  item.innerHTML = `
+    <div class="legend-dot" style="background:${color(g)}"></div>
+    ${groupNames[g].replace(" hub","").replace("_"," ")}
+  `;
+  legendEl.appendChild(item);
+});
+
+// ════════════════════════════════════════════════════════════════
+//  SVG SETUP
+// ════════════════════════════════════════════════════════════════
+const container = document.getElementById("chart");
+const W = container.clientWidth  || window.innerWidth;
+const H = container.clientHeight || window.innerHeight - 60;
+
+const svg = d3.select("#chart")
+  .append("svg")
+  .attr("width",  W)
+  .attr("height", H);
+
+// A <g> element that holds everything — useful if pan/zoom is added later
+const g = svg.append("g");
+
+const tooltip = document.getElementById("tooltip");
+
+// ════════════════════════════════════════════════════════════════
+//  LINK WIDTH SCALE
+//  Maps email count (value) to stroke-width.
+//  Higher weight = thicker line.
+// ════════════════════════════════════════════════════════════════
+const linkValues = graph.links.map(d => d.value);
+const linkWidthScale = d3.scaleLinear()
+  .domain([d3.min(linkValues), d3.max(linkValues)])
+  .range([0.5, 4]);
+
+// ════════════════════════════════════════════════════════════════
+//  NODE RADIUS SCALE
+//  Nodes with more connections appear larger.
+// ════════════════════════════════════════════════════════════════
+const degreeMap = {};
+graph.nodes.forEach(n => { degreeMap[n.id] = 0; });
+graph.links.forEach(l => {
+  degreeMap[l.source] = (degreeMap[l.source] || 0) + 1;
+  degreeMap[l.target] = (degreeMap[l.target] || 0) + 1;
+});
+const degrees = Object.values(degreeMap);
+const nodeRadiusScale = d3.scaleLinear()
+  .domain([d3.min(degrees), d3.max(degrees)])
+  .range([4, 14]);
+
+// ════════════════════════════════════════════════════════════════
+//  FORCE SIMULATION
+//  Uses D3 force-directed layout:
+//    - forceLink  : pulls linked nodes toward each other
+//    - forceManyBody : repels all nodes (negative = repulsion)
+//    - forceCenter : pulls everything toward the centre
+//    - forceCollide : prevents node overlap
+// ════════════════════════════════════════════════════════════════
+const simulation = d3.forceSimulation(graph.nodes)
+  .force("link", d3.forceLink(graph.links)
+    .id(d => d.id)
+    .distance(60)
+    .strength(0.4)
+  )
+  .force("charge", d3.forceManyBody()
+    .strength(-120)
+  )
+  .force("center", d3.forceCenter(W / 2, H / 2))
+  .force("collide", d3.forceCollide()
+    .radius(d => nodeRadiusScale(degreeMap[d.id]) + 2)
+  );
+
+// ════════════════════════════════════════════════════════════════
+//  DRAW LINKS
+//  Each link is a <line> element. Stroke-width encodes weight.
+// ════════════════════════════════════════════════════════════════
+const link = g.append("g")
+  .attr("class", "links")
+  .selectAll("line")
+  .data(graph.links)
+  .join("line")
+    .attr("class", "link")
+    .attr("stroke-width", d => linkWidthScale(d.value))
+
+    // ── BONUS: Link hover interaction ──────────────────────────
+    // Mouseover: thicken the link and show tooltip with
+    // sender name, receiver name, and email count (weight).
+    .on("mouseover", function(event, d) {
+      d3.select(this)
+        .classed("hovered", true)
+        .attr("stroke-width", d => linkWidthScale(d.value) * 3);
+
+      // Format names nicely: replace underscores with spaces
+      const src = d.source.id.replace(/_/g, " ");
+      const tgt = d.target.id.replace(/_/g, " ");
+      tooltip.innerHTML = `
+        <strong>Email link</strong>
+        <span>From: ${src}</span>
+        <span>To: ${tgt}</span>
+        <span>Emails: ${d.value}</span>
+      `;
+      tooltip.style.opacity = 1;
+      tooltip.style.left = (event.clientX + 12) + "px";
+      tooltip.style.top  = (event.clientY - 10) + "px";
+    })
+    // Mousemove: follow the cursor
+    .on("mousemove", function(event) {
+      tooltip.style.left = (event.clientX + 12) + "px";
+      tooltip.style.top  = (event.clientY - 10) + "px";
+    })
+    // Mouseleave: restore link width and hide tooltip
+    .on("mouseleave", function(event, d) {
+      d3.select(this)
+        .classed("hovered", false)
+        .attr("stroke-width", linkWidthScale(d.value));
+      tooltip.style.opacity = 0;
+    });
+
+// ════════════════════════════════════════════════════════════════
+//  DRAW NODES
+//  Each node is a <g> containing a <circle> and a <text> label.
+// ════════════════════════════════════════════════════════════════
+const node = g.append("g")
+  .attr("class", "nodes")
+  .selectAll("g")
+  .data(graph.nodes)
+  .join("g")
+    .attr("class", "node")
+
+    // ── Drag behavior ─────────────────────────────────────────
+    // Allows the user to reposition any node by dragging it.
+    .call(d3.drag()
+      .on("start", dragStarted)
+      .on("drag",  dragged)
+      .on("end",   dragEnded)
+    );
+
+// Add a circle to each node group
+node.append("circle")
+  .attr("r", d => nodeRadiusScale(degreeMap[d.id]))
+  .attr("fill", d => color(d.group));
+
+// Add a text label to each node group (hidden until hover)
+node.append("text")
+  .attr("x", d => nodeRadiusScale(degreeMap[d.id]) + 4)
+  .attr("y", 4)
+  .text(d => d.id.replace(/_/g, " "));  // spaces instead of underscores
+
+// ── Node hover interactions ────────────────────────────────────
+node
+  // Mouseover: show label, highlight circle, enlarge node
+  .on("mouseover", function(event, d) {
+    const r = nodeRadiusScale(degreeMap[d.id]);
+
+    // Show the text label
+    d3.select(this).select("text")
+      .classed("visible", true);
+
+    // Highlight circle: brighter fill, white border, larger radius
+    d3.select(this).select("circle")
+      .classed("highlighted", true)
+      .attr("r", r * 1.8)               // enlarge by 80%
+      .attr("fill", d3.color(color(d.group)).brighter(0.7));
+  })
+
+  // Mouseleave: restore original size and color
+  .on("mouseleave", function(event, d) {
+    const r = nodeRadiusScale(degreeMap[d.id]);
+
+    // Hide label
+    d3.select(this).select("text")
+      .classed("visible", false);
+
+    // Restore circle
+    d3.select(this).select("circle")
+      .classed("highlighted", false)
+      .attr("r", r)
+      .attr("fill", color(d.group));
+  });
+
+// ════════════════════════════════════════════════════════════════
+//  SIMULATION TICK
+//  On each simulation tick, update the positions of all links
+//  and nodes to match the simulation's current layout.
+// ════════════════════════════════════════════════════════════════
+simulation.on("tick", () => {
+  // Update link endpoints
+  link
+    .attr("x1", d => d.source.x)
+    .attr("y1", d => d.source.y)
+    .attr("x2", d => d.target.x)
+    .attr("y2", d => d.target.y);
+
+  // Update node group positions
+  node
+    .attr("transform", d => `translate(${d.x},${d.y})`);
+});
+
+// ════════════════════════════════════════════════════════════════
+//  DRAG HANDLERS
+//  When dragging begins, "fix" the node (fx, fy) so it stays
+//  where the user places it. Reheat the simulation slightly
+//  so the rest of the network can adjust around the moved node.
+// ════════════════════════════════════════════════════════════════
+function dragStarted(event, d) {
+  // Reheat the simulation to allow the network to re-settle
+  if (!event.active) simulation.alphaTarget(0.3).restart();
+  d.fx = d.x;
+  d.fy = d.y;
+}
+
+function dragged(event, d) {
+  // Track cursor position — the node follows the drag
+  d.fx = event.x;
+  d.fy = event.y;
+}
+
+function dragEnded(event, d) {
+  // Cool the simulation back down once dragging stops
+  if (!event.active) simulation.alphaTarget(0);
+  // Keep the node fixed at its new position (comment out to let it float back)
+  // d.fx = null;
+  // d.fy = null;
+}
+</script>
+</body>
+</html>
